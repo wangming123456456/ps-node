@@ -7,7 +7,7 @@ Photoshop 侧的 UXP 面板：连接宿主内置中继，接收画布发来的�
 - `docs`：列出打开的文档、尺寸、图层名。
 - `push`（`newDoc`）：base64 PNG → 临时文件 → `batchPlay open` → 新文档。
 - `push`（`layer`）：`batchPlay placeEvent`（session token）→ 新智能对象图层 → 改名为指定图层名；不改动既有图层。
-- `pull`：副本上 CMYK→RGB、16→8 位、`flatten`、按 `maxEdge` 缩放、`saveAs.png`，最后 `closeWithoutSaving`；**原文档不被弄脏**。
+- `pull`：不需要裁切/缩图时直接给原文档 `saveAs.png(..., asCopy=true)`；要裁切/缩图才复制文档（CMYK→RGB、16→8 位、缩放）再导出，最后 `closeWithoutSaving`；**原文档不被弄脏**。
 - 错误路径：文档不存在时返回中文错误，PS 不弹错误框。
 
 ## 安装（当前阶段）
@@ -37,7 +37,6 @@ PS 侧请求不带 `Origin`，中继对 `/api/next`、`POST /api/result` 只要�
 
 ## 现状
 
-- 已完成并实测：连接、长轮询、`docs` / `push` / `pull`、错误回填。
-- 已完成：设置里「自动获取中继」一键找在线中继（23310–23319 扫描，token 留空）。
-- 透明底：`imaging.encodeImageData` 只能编 JPEG，会把透明拍成白底，所以「发送画布 / 从 PS 取回」在没有背景层的文档上改走 PNG——**不需要裁切/缩图时直接 `saveAs.png(..., asCopy=true)` 另存副本（不复制文档、不闪）**，只有要缩图/裁选区才复制文档（`saveDuplicatePng`）。存完读回 PNG 头验证 color type=6，不是就再试一次并写日志。面板自己的参考缩略图仍用 JPEG（要每 3 秒刷新，不能每次复制文档）。
-- 待做：面板里的「连接/读取文档」按钮体验（目前连接是自动的）、图层选择 UI、多文档切换。
+- 已完成并实测：连接、长轮询、`docs` / `push` / `pull`、错误回填；设置里「自动获取中继」（23310–23319 扫描，token 留空）。
+- 透明底：`imaging.encodeImageData` 只能编 JPEG，所以「发送画布 / 从 PS 取回」在没有背景层的文档上改走 PNG；不裁切/缩图时直接另存副本（不复制文档、不闪），要缩图/裁选区才复制文档。导出后读回 PNG 头验证 color type=6，失败才写日志。面板自己的参考缩略图仍用 JPEG（每 3 秒刷新，不能每次复制文档）。
+- 待做：图层选择 UI、多文档切换、`.ccx` 打包与签名。

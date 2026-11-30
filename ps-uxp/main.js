@@ -2,9 +2,9 @@
 // 协议见仓库根 docs/decisions.md。
 //
 // 实现依据（Adobe 官方 UXP Photoshop 文档）：
-//   - Document.duplicate / flatten / resizeImage / saveAs.png / closeWithoutSaving
+//   - Document.duplicate / resizeImage / saveAs.png / closeWithoutSaving
 //   - batchPlay placeEvent / open，用 fs.createSessionToken 传本地文件
-// 注意：本文件还没在真机（UXP Developer Tool）里跑过，见 README「待验证」。
+//   - imaging.getPixels / encodeImageData（只能编 JPEG，透明底要另存 PNG）
 
 const { entrypoints, storage } = require("uxp");
 const { app, core, action, constants, imaging } = require("photoshop");
@@ -12,13 +12,13 @@ const { app, core, action, constants, imaging } = require("photoshop");
 const fs = storage.localFileSystem;
 const formats = storage.formats;
 
-console.log("[ps-node] main.js loaded");
-
 const RELAY_STORAGE_KEY = "ps-node:relay";
 const SETTINGS_STORAGE_KEY = "ps-node:settings";
 const MODELS_STORAGE_KEY = "ps-node:models";
 const LOG_STORAGE_KEY = "ps-node:log";
 const POLL_TIMEOUT_MS = 25000;
+/** 「发送画布」最长边（面板里不给改，改这里）。 */
+const SYNC_MAX_EDGE = 2048;
 
 const relay = { url: "http://localhost:23310", token: "" };
 let polling = false;
@@ -26,7 +26,7 @@ let relayConnected = false;
 /** 自动换端口只做一次：首次连不上时扫一遍在线中继，之后交给 3 秒重试。 */
 let autoDiscovered = false;
 
-const DEFAULT_SETTINGS = { model: "", reference: true, autoApply: false, previewSize: 512, autoRefresh: true, showReference: true, syncSize: 2048 };
+const DEFAULT_SETTINGS = { model: "", reference: true, autoApply: false, previewSize: 512, autoRefresh: true, showReference: true };
 let uxSettings = Object.assign({}, DEFAULT_SETTINGS);
 let pendingAutoApply = false;
 
@@ -388,7 +388,6 @@ async function exportMergedImage(payload, keepAlpha = false) {
                 });
                 try {
                     const base64 = await imaging.encodeImageData({ imageData: result.imageData, base64: true });
-                    console.log("[ps-node] export imaging: ok " + result.imageData.width + "x" + result.imageData.height);
                     return { base64, width: result.imageData.width, height: result.imageData.height };
                 } finally {
                     if (result.imageData && typeof result.imageData.dispose === "function") result.imageData.dispose();
@@ -403,7 +402,6 @@ async function exportMergedImage(payload, keepAlpha = false) {
             height: encoded.height,
         };
     } catch (error) {
-        console.log("[ps-node] export imaging failed: " + messageOf(error));
         log(`Imaging 导出失败，回退副本导出：${messageOf(error)}`);
         return exportMergedViaDuplicate(source, maxEdge);
     }
@@ -475,10 +473,9 @@ async function saveCopyPng(source, file) {
 }
 
 /**
- * 存一张保住透明的 PNG：先不 flatten 直接存（PNG 存的就是拼合结果），
- * 读回来发现颜色类型不是 RGBA，再改成 flatten 存一次。
- * 不需要裁切/缩放时优先「原文档另存副本」，省掉复制文档那一下闪。
- * 两条路都试过还是 RGB 就写进日志——下一版改用 Export As 编码。
+ * 存一张保住透明的 PNG：不需要裁切/缩放时给原文档直接另存副本（不复制文档、不闪）；
+ * 要裁切/缩图才复制文档，再不行就 flatten 后重存一次。
+ * 每步都读回 PNG 头查 color type（6=RGBA），失败才会往日志里写。
  */
 async function savePngKeepingAlpha(source, file, options) {
     const maxEdge = Number(options && options.maxEdge) || 0;
@@ -487,10 +484,8 @@ async function savePngKeepingAlpha(source, file, options) {
     let size;
     if (!crop && !needResize) {
         size = await saveCopyPng(source, file);
-        const directType = await readPngColorType(file);
-        log(`PNG 导出（直接另存副本，不复制文档）：${directType === 6 ? "RGBA" : `颜色类型 ${directType}`}`);
-        if (directType === 6) return size;
-        log("直接另存没拿到 alpha，改用复制文档重试");
+        if ((await readPngColorType(file)) === 6) return size;
+        log("另存副本没拿到 alpha，改用复制文档重试");
     }
     size = await saveDuplicatePng(source, file, options);
     let colorType = await readPngColorType(file);
@@ -499,13 +494,12 @@ async function savePngKeepingAlpha(source, file, options) {
         size = await saveDuplicatePng(source, file, { ...options, flatten: true });
         colorType = await readPngColorType(file);
     }
-    log(`PNG 导出：${colorType === 6 ? "RGBA，透明保住了" : `颜色类型 ${colorType}，透明可能还是丢的`}`);
+    if (colorType !== 6) log(`PNG 仍是颜色类型 ${colorType}（RGB），这次透明没保住`);
     return size;
 }
 
-/** 兼容回退：副本导出（老实现，会让文档窗口闪一下）。 */
+/** 复制文档导出 PNG：要裁切/缩图时用，会短暂弹出文档窗口（闪一下）。 */
 async function exportMergedViaDuplicate(source, maxEdge) {
-    console.log("[ps-node] export duplicate: start");
     const folder = await fs.getTemporaryFolder();
     const file = await folder.createFile(`ps-node-pull-${Date.now()}.png`, { overwrite: true });
     const size = await savePngKeepingAlpha(source, file, { maxEdge });
@@ -716,7 +710,6 @@ async function connect() {
         setStatus("ok", psConnected ? "已连接 · 中继在线" : "已连接");
         autoDiscovered = false;
         log(`连接成功：${relay.url}`);
-        console.log("[ps-node] connected: " + relay.url);
         refreshDocumentInfo();
         void refreshModels();
         void refreshShot();
@@ -725,7 +718,6 @@ async function connect() {
     } catch (error) {
         setStatus("error", "连接失败");
         log(`连接失败：${messageOf(error)}`);
-        console.log("[ps-node] connect failed: " + messageOf(error));
         // 地址不对时先自动找一次在线中继（只找一次，别让 3 秒重试每次都扫端口）
         if (!autoDiscovered) {
             autoDiscovered = true;
@@ -1181,7 +1173,7 @@ async function sendCurrentToCanvas() {
     setGenState("正在发送到画布…");
     try {
         const bounds = await resolveSelectionBounds();
-        const shot = bounds ? await exportSelectionReference(bounds, true) : await exportMergedImage({ maxEdge: uxSettings.syncSize || 2048 }, true);
+        const shot = bounds ? await exportSelectionReference(bounds, true) : await exportMergedImage({ maxEdge: SYNC_MAX_EDGE }, true);
         const data = await requestCanvas("sync", { image: shot.image, nodeId: lastTracked.nodeId }, 60000);
         if (data && data.synced) {
             setGenState(`已发送到画布：${lastTracked.title || "卡片"}`);

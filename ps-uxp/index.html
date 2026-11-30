@@ -93,10 +93,6 @@
                 margin-bottom: 12px;
             }
 
-            .m6 {
-                margin-bottom: 6px;
-            }
-
             .m0 {
                 margin-bottom: 0;
             }
@@ -771,14 +767,14 @@
                 <div id="result-overlay" class="preview__overlay" hidden><span class="preview__label">生成结果</span><span class="spacer"></span><button id="gen-apply" type="button" class="btn btn--primary" disabled>添加到图层</button><button id="result-close" type="button" class="btn">返回画面</button></div>
             </div>
 
-            <div class="controls m12" id="controls-card">
+            <div class="controls m12">
                 <div class="row row--between m12">
                     <div class="row"><span class="section__title">AI 生成</span><div id="preview-ref-switch" class="switch" role="switch" aria-pressed="true" title="预览：参考画面 / 生成结果"><span class="switch__thumb"></span></div><span class="switch__label" id="preview-ref-label">参考</span></div>
                     <div class="check"><input id="ref-toggle" type="checkbox" checked /><span>参考当前画面</span></div>
                 </div>
 
                 <div class="row m12">
-                    <div class="picker picker--grow" id="model-picker"><select id="model-select" class="picker__native"><option value="">默认模型</option></select><div class="picker__face" id="model-face"><span class="picker__label" id="model-label">默认模型</span><span class="picker__arrow">▾</span></div></div>
+                    <div class="picker picker--grow"><select id="model-select" class="picker__native"><option value="">默认模型</option></select><div class="picker__face" id="model-face"><span class="picker__label" id="model-label">默认模型</span><span class="picker__arrow">▾</span></div></div>
                     <button id="render" type="button" class="btn btn--primary">渲染 ▶</button>
                 </div>
 
@@ -803,10 +799,10 @@
                 <div class="row m0"><button id="setting-test" type="button" class="btn btn--grow">测试连接</button><button id="setting-apply" type="button" class="btn btn--grow">应用并重连</button></div>
             </div>
 
-            <div class="settings__group m12" id="settings-model-card">
+            <div class="settings__group m12">
                 <div class="settings__head-row m12"><div class="settings__title">生成</div><span class="settings__meta">画布模型</span></div>
                 <div class="field m12"><span class="field__label">默认模型</span>
-                    <div class="picker" id="setting-picker"><select id="setting-model" class="picker__native"><option value="">默认模型</option></select><div class="picker__face" id="setting-model-face"><span class="picker__label" id="setting-model-label">默认模型</span><span class="picker__arrow">▾</span></div></div>
+                    <div class="picker"><select id="setting-model" class="picker__native"><option value="">默认模型</option></select><div class="picker__face" id="setting-model-face"><span class="picker__label" id="setting-model-label">默认模型</span><span class="picker__arrow">▾</span></div></div>
                 </div>
                 <div class="check m12"><input id="setting-ref" type="checkbox" checked /><span>默认参考当前画面</span></div>
                 <div class="check m0"><input id="setting-auto-apply" type="checkbox" /><span>渲染后自动添加到图层</span></div>
@@ -827,8 +823,8 @@
             </div>
 
             <div class="settings__group m0">
-                <div class="settings__head-row m12"><div class="settings__title">关于</div><span class="settings__meta">v0.1.31</span></div>
-                <div class="muted m0" id="settings-about">PS 节点 · 中继 / 画布双向通道</div>
+                <div class="settings__head-row m12"><div class="settings__title">关于</div><span class="settings__meta">v0.1.32</span></div>
+                <div class="muted m0">PS 节点 · 中继 / 画布双向通道</div>
             </div>
         </div>
     </body>
