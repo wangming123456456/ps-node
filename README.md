@@ -161,9 +161,9 @@ v0.2.0 已是退场版——只渲染旧节点并提示改用图片卡片，不�
 
 | 分组 | 参数 / 开关 |
 |---|---|
-| 连接 | 中继地址、Token、测试连接、应用并重连 |
+| 连接 | 中继地址、Token、自动获取中继、测试连接、应用并重连 |
 | 生成 | 默认模型、默认参考当前画面、渲染后自动添加到图层 |
-| 预览 | 预览最长边（512 / 1024 / 2048）、自动刷新预览 |
+| 预览 | 预览最长边（512 / 1024 / 2048 / 原图）、自动刷新预览 |
 | 日志 | 历史日志、清空日志 |
 | 关于 | 版本信息 |
 
@@ -267,7 +267,7 @@ node electron/ps-relay.cjs --port 23310 --token devtoken
 - UXP 面板脚本只在**首次打开面板**时执行，之后改代码要重启 PS 或重开面板。
 - PS 侧 `imaging.getPixels` 必须在 `core.executeAsModal(...)` 里调用，否则报 modal scope 错误。
 - `imaging.getPixels` 返回带 alpha 时不能直接 JPEG 编码，要传 `applyAlpha: true` + `componentSize: 8`。
-- 不要用 `document.duplicate()` 导出画面：会短暂弹出文档窗口（用户看到"闪屏"）。用 Imaging API。
+- 不要用 `document.duplicate()` 导出画面：会短暂弹出文档窗口（用户看到"闪屏"）。需要 alpha 时**先试原文档 `saveAs.png(..., asCopy=true)`**，只有要裁切/缩图才复制文档。
 - 面板 `<section hidden>` 会被自定义 `display:flex` 覆盖，需要全局 `[hidden]{display:none!important}`。
 - UXP 里多面板共用一个 `main` HTML（manifest 的 `main` 只能一个），所以面板内用标签页分「画面 / 配置」。
 - 上传给 PS 的临时文件按 dataURL mime 决定扩展名（jpg/png），别一律写 `.png`。
@@ -278,11 +278,12 @@ node electron/ps-relay.cjs --port 23310 --token devtoken
 
 | 现象 | 处理 |
 |---|---|
-| PS 面板「未连接」 | 确认宿主/中继在跑（`curl http://127.0.0.1:23310/api/health`）；面板首次要手动打开；配置页改地址后点「应用并重连」 |
+| PS 面板「未连接」 | 先点「设置 → 自动获取中继」（自动扫 23310–23319，网页版和桌面版起的中继都能找到）；还不行就确认宿主/中继在跑（`curl http://127.0.0.1:23310/api/health`），面板首次要手动打开 |
 | 画布节点「未连接」 | 确认 canvas-agent 在跑（画布打开时会自动拉起中继并注入 `window.__RUNTIME_CONFIG__.psRelay`），然后刷新页面；旧版本手填过的 token 不再读取 |
 | 推送报「文档不存在」 | 目标文档被关/改名；会自动退回当前文档，或重新选目标文档 |
 | 渲染报「AI 配置未就绪」 | 画布配 AI Key / 默认模型 |
-| 点发送 PS 闪屏 | 旧版本用复制文档导出；v0.1.9 起走 Imaging API，不再闪。若仍闪，看 PS 面板「配置→日志」是否有「回退副本导出」 |
+| 点发送 PS 闪屏 | 旧版本用复制文档导出。**0.1.31 起：不需要缩图的文档直接 `saveAs.png` 另存副本，不复制文档、不闪**；图比「发送画布」尺寸大要缩时才复制文档，可能有一下闪。日志里能看出走了哪条 |
+| 从 PS 取回 / 发送画布后透明底变白 | 0.1.31 起不会了：没有背景层的文档走 `saveAs.png`（直接另存副本）→ PNG 带 alpha，日志会写「直接另存副本，不复制文档：RGBA」。面板自己的「参考」缩略图仍是 JPEG，看着是白底属正常 |
 | 面板按钮点不动 | 确认是最新部署（重启 PS）；看 UXP 日志 `%APPDATA%\Adobe\Adobe Photoshop 2024\Logs\UXPLogs*` |
 | 重启 PS 后「增效工具 → PS 节点」不见了 | UXP 的用户插件表 `%APPDATA%\Adobe\UXP\PluginsInfo\v1\PS.json` 一旦存在，PS 就不扫描 External 目录；PS 会把它写成空表 `{"plugins":[]}`。删掉它（或换成同名目录）再重启 PS；`scripts/install-uxp.ps1` 会自动处理这一步。 |
 | Photoshop 打不开/进程残留 | 任务管理器结束 `Photoshop.exe` 再启动；系统内存紧张时先关掉多余文档 |
@@ -294,7 +295,7 @@ node electron/ps-relay.cjs --port 23310 --token devtoken
 
 - **没有签名安装包**：PS 插件只能开发者模式手动放目录，不能双击安装。
 - **画布插件要能访问 URL**：本地调试用 8017 静态服务；公网用 jsDelivr tag 地址。
-- 取回/发送的图是 JPEG（透明底会被白底合成），需要透明通道的后续再加 PNG 编码支持。
+- 取回/发送默认是 JPEG（快、不复制文档）；**没有背景层的文档会自动改走 PNG（保透明）**，走之前会读回 PNG 头确认 color type=6，不是就再试一次并写日志。
 - 多 PS 节点同时存在时，PS 面板的请求由"谁先领到谁处理"，并把结果写回那个节点；单 PS 节点场景没问题。
 - 未做 UXP 面板尺寸/停靠记忆，面板布局由 Photoshop 自己保存。
 

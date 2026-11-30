@@ -23,6 +23,8 @@ const POLL_TIMEOUT_MS = 25000;
 const relay = { url: "http://localhost:23310", token: "" };
 let polling = false;
 let relayConnected = false;
+/** 自动换端口只做一次：首次连不上时扫一遍在线中继，之后交给 3 秒重试。 */
+let autoDiscovered = false;
 
 const DEFAULT_SETTINGS = { model: "", reference: true, autoApply: false, previewSize: 512, autoRefresh: true, showReference: true, syncSize: 2048 };
 let uxSettings = Object.assign({}, DEFAULT_SETTINGS);
@@ -53,6 +55,13 @@ function saveUxSettings(patch) {
     uxSettings = Object.assign({}, uxSettings, patch);
     writeJsonStorage(SETTINGS_STORAGE_KEY, uxSettings);
     return uxSettings;
+}
+
+/** 预览最长边：0 = 原图（不缩放），没设置时按 512。 */
+function previewMaxEdge() {
+    const value = Number(uxSettings.previewSize);
+    if (value === 0) return 0;
+    return value > 0 ? value : 512;
 }
 
 // ---------------------------------------------------------------------------
@@ -121,8 +130,8 @@ function syncPickerLabel(selectId, labelId) {
 // ---------------------------------------------------------------------------
 
 const PICKER_LIST = [
-    { faceId: "model-face", selectId: "model-select", labelId: "model-label", cardId: "controls-card" },
-    { faceId: "setting-model-face", selectId: "setting-model", labelId: "setting-model-label", cardId: "settings-model-card" },
+    { faceId: "model-face", selectId: "model-select", labelId: "model-label" },
+    { faceId: "setting-model-face", selectId: "setting-model", labelId: "setting-model-label" },
 ];
 
 let pickerOpenMenu = null;
@@ -160,29 +169,12 @@ function openPickerMenu(config) {
     const face = el(config.faceId);
     if (!select || !face) return;
     const items = readSelectOptions(select);
-    const menu = document.createElement("div");
-    menu.className = "picker-menu";
-    const faceRect = face.getBoundingClientRect();
-    const menuHeight = items.length * 32 + 8;
-    const gap = 6;
-    let top = faceRect.top - gap - menuHeight;
-    let maxHeight = 0;
-    if (top < 8) {
-        maxHeight = Math.max(40, faceRect.top - gap - 8);
-        top = 8;
-    }
-    menu.style.position = "absolute";
-    menu.style.left = Math.round(faceRect.left) + "px";
-    menu.style.top = Math.round(top) + "px";
-    menu.style.width = Math.round(faceRect.width) + "px";
-    if (maxHeight > 0) {
-        menu.style.maxHeight = Math.round(maxHeight) + "px";
-        menu.style.overflowY = "auto";
-    }
+    const list = document.createElement("div");
+    list.className = "picker-list";
     const selectedIndex = typeof select.selectedIndex === "number" && select.selectedIndex >= 0 ? select.selectedIndex : 0;
     items.forEach((item, itemIndex) => {
         const row = document.createElement("div");
-        row.className = itemIndex === selectedIndex ? "picker-menu__item picker-menu__item--on" : "picker-menu__item";
+        row.className = itemIndex === selectedIndex ? "picker-list__item picker-list__item--on" : "picker-list__item";
         row.textContent = item.label;
         row.addEventListener("click", () => {
             closePickerMenu();
@@ -193,11 +185,13 @@ function openPickerMenu(config) {
                 select.dispatchEvent(new Event("change"));
             } catch (error) {}
         });
-        menu.appendChild(row);
+        list.appendChild(row);
     });
-    const host = el(config.cardId) || document.body;
-    host.appendChild(menu);
-    pickerOpenMenu = menu;
+    // 跟着内容排版，不用浮层：UXP 的 input 是原生控件，浮层压到输入框就会钻到它下面。
+    // 设置页插在 .field 后面（卡片里），主面板插在这一行后面，都不会盖住别的东西。
+    const anchor = face.closest(".field") || face.closest(".row") || face.parentElement;
+    anchor.parentNode.insertBefore(list, anchor.nextSibling);
+    pickerOpenMenu = list;
     pickerOpenConfig = config;
 }
 function setupPickers() {
@@ -208,6 +202,16 @@ function setupPickers() {
             face.addEventListener("click", () => openPickerMenu(config));
         }
         syncPickerLabel(config.selectId, config.labelId);
+    });
+    // 点别处收起列表；点面板本身那一下不算（同一个事件会冒泡到这里）。
+    document.addEventListener("click", (event) => {
+        if (!pickerOpenMenu) return;
+        const target = event.target;
+        const face = pickerOpenConfig ? el(pickerOpenConfig.faceId) : null;
+        try {
+            if (pickerOpenMenu.contains(target) || (face && face.contains(target))) return;
+        } catch (error) {}
+        closePickerMenu();
     });
 }
 
@@ -335,12 +339,35 @@ async function openImageAsNewDocument(image) {
 }
 
 /**
+ * 没有背景层的文档可能有透明区域；有背景层的整幅拼合是实底。
+ * 背景层被隐藏时拼合图也会透，所以隐藏也算「可能有透明」。
+ * 返回具体原因，导出时写进日志，方便排查「为什么还是白底」。
+ */
+function alphaReason(doc) {
+    try {
+        const background = doc.backgroundLayer;
+        if (!background || !background.name) return { alpha: true, reason: "没有背景层" };
+        if (background.visible === false) return { alpha: true, reason: "背景层被隐藏" };
+        return { alpha: false, reason: "有实底背景层" };
+    } catch (error) {
+        return { alpha: true, reason: `读不到背景层（${messageOf(error)}）` };
+    }
+}
+
+/**
  * 导出整幅拼合图。优先用 Imaging API 直接取像素，不复制文档——
  * 以前「复制文档→导出→关闭」会让 PS 的文档窗口闪一下。
+ * keepAlpha：要把画面交给画布时传 true——Imaging 只能编 JPEG，透明底会被拍成白底，
+ * 所以没有背景层的文档改走 PNG（副本导出，慢一点但保住 alpha）。
  */
-async function exportMergedImage(payload) {
+async function exportMergedImage(payload, keepAlpha = false) {
     const source = findDocument(payload && payload.doc);
     const maxEdge = Number(payload && payload.maxEdge) > 0 ? Number(payload.maxEdge) : 0;
+    if (keepAlpha) {
+        const alpha = alphaReason(source);
+        log(`导出画面：${alpha.alpha ? "PNG" : "JPEG"}（${alpha.reason}）`);
+        if (alpha.alpha) return exportMergedViaDuplicate(source, maxEdge);
+    }
     const width = source.width;
     const height = source.height;
     const longest = Math.max(width, height);
@@ -382,14 +409,20 @@ async function exportMergedImage(payload) {
     }
 }
 
-/** 兼容回退：副本导出（老实现，会让文档窗口闪一下）。 */
-async function exportMergedViaDuplicate(source, maxEdge) {
-    console.log("[ps-node] export duplicate: start");
-    const folder = await fs.getTemporaryFolder();
-    const file = await folder.createFile(`ps-node-pull-${Date.now()}.png`, { overwrite: true });
-    let exportedWidth = source.width;
-    let exportedHeight = source.height;
+/** 读回刚写出的 PNG 的 IHDR 颜色类型：6 = RGBA（有 alpha），2 = RGB（透明丢了）。 */
+async function readPngColorType(file) {
+    try {
+        const buffer = await file.read({ format: formats.binary });
+        const bytes = new Uint8Array(buffer);
+        return bytes.length > 25 && bytes[0] === 0x89 && bytes[1] === 0x50 ? bytes[25] : 0;
+    } catch (error) {
+        return 0;
+    }
+}
 
+/** 复制文档 → 可选裁切/缩放 → 存 PNG。flatten=false 时直接存拼合结果（保留透明）。 */
+async function saveDuplicatePng(source, file, { maxEdge = 0, crop = null, flatten = false } = {}) {
+    let size = { width: source.width, height: source.height };
     await core.executeAsModal(
         async () => {
             const copy = await source.duplicate();
@@ -407,7 +440,8 @@ async function exportMergedViaDuplicate(source, maxEdge) {
                 } catch (error) {
                     log(`转 8 位失败（继续尝试导出）：${messageOf(error)}`);
                 }
-                await copy.flatten();
+                if (flatten) await copy.flatten();
+                if (crop) await copy.crop(crop);
                 if (maxEdge > 0) {
                     const longest = Math.max(copy.width, copy.height);
                     if (longest > maxEdge) {
@@ -415,8 +449,7 @@ async function exportMergedViaDuplicate(source, maxEdge) {
                         await copy.resizeImage(Math.max(1, Math.round(copy.width * scale)), Math.max(1, Math.round(copy.height * scale)));
                     }
                 }
-                exportedWidth = copy.width;
-                exportedHeight = copy.height;
+                size = { width: copy.width, height: copy.height };
                 await copy.saveAs.png(file, { compression: 6 }, true);
             } finally {
                 copy.closeWithoutSaving();
@@ -424,12 +457,63 @@ async function exportMergedViaDuplicate(source, maxEdge) {
         },
         { commandName: "PS 节点：导出画面" },
     );
+    return size;
+}
 
+/**
+ * 给原文档直接另存一份 PNG 副本（asCopy=true，不改文档、不复制文档窗口 → 不闪）。
+ * 只在不需要裁切/缩放时可用。
+ */
+async function saveCopyPng(source, file) {
+    await core.executeAsModal(
+        async () => {
+            await source.saveAs.png(file, { compression: 6 }, true);
+        },
+        { commandName: "PS 节点：导出画面" },
+    );
+    return { width: source.width, height: source.height };
+}
+
+/**
+ * 存一张保住透明的 PNG：先不 flatten 直接存（PNG 存的就是拼合结果），
+ * 读回来发现颜色类型不是 RGBA，再改成 flatten 存一次。
+ * 不需要裁切/缩放时优先「原文档另存副本」，省掉复制文档那一下闪。
+ * 两条路都试过还是 RGB 就写进日志——下一版改用 Export As 编码。
+ */
+async function savePngKeepingAlpha(source, file, options) {
+    const maxEdge = Number(options && options.maxEdge) || 0;
+    const crop = options && options.crop;
+    const needResize = maxEdge > 0 && Math.max(source.width, source.height) > maxEdge;
+    let size;
+    if (!crop && !needResize) {
+        size = await saveCopyPng(source, file);
+        const directType = await readPngColorType(file);
+        log(`PNG 导出（直接另存副本，不复制文档）：${directType === 6 ? "RGBA" : `颜色类型 ${directType}`}`);
+        if (directType === 6) return size;
+        log("直接另存没拿到 alpha，改用复制文档重试");
+    }
+    size = await saveDuplicatePng(source, file, options);
+    let colorType = await readPngColorType(file);
+    if (colorType !== 6) {
+        log(`PNG 没有 alpha（颜色类型 ${colorType}），改成 flatten 再存一次`);
+        size = await saveDuplicatePng(source, file, { ...options, flatten: true });
+        colorType = await readPngColorType(file);
+    }
+    log(`PNG 导出：${colorType === 6 ? "RGBA，透明保住了" : `颜色类型 ${colorType}，透明可能还是丢的`}`);
+    return size;
+}
+
+/** 兼容回退：副本导出（老实现，会让文档窗口闪一下）。 */
+async function exportMergedViaDuplicate(source, maxEdge) {
+    console.log("[ps-node] export duplicate: start");
+    const folder = await fs.getTemporaryFolder();
+    const file = await folder.createFile(`ps-node-pull-${Date.now()}.png`, { overwrite: true });
+    const size = await savePngKeepingAlpha(source, file, { maxEdge });
     return {
         image: "data:image/png;base64," + (await readFileBase64(file)),
         doc: source.name,
-        width: exportedWidth,
-        height: exportedHeight,
+        width: size.width,
+        height: size.height,
     };
 }
 
@@ -496,13 +580,18 @@ async function resolveSelectionBounds() {
 }
 
 /** 导出选区范围的参考图（Imaging 直接取区域像素，不复制文档）。 */
-async function exportSelectionReference(bounds) {
+async function exportSelectionReference(bounds, keepAlpha = false) {
     const source = app.activeDocument;
     const left = Math.max(0, Math.round(bounds.left));
     const top = Math.max(0, Math.round(bounds.top));
     const right = Math.min(source.width, Math.round(bounds.right));
     const bottom = Math.min(source.height, Math.round(bounds.bottom));
     if (right - left < 2 || bottom - top < 2) throw new Error("选区超出画布范围");
+    if (keepAlpha) {
+        const alpha = alphaReason(source);
+        log(`导出选区：${alpha.alpha ? "PNG" : "JPEG"}（${alpha.reason}）`);
+        if (alpha.alpha) return exportSelectionViaDuplicate(bounds);
+    }
     try {
         const encoded = await core.executeAsModal(
             async () => {
@@ -533,35 +622,11 @@ async function exportSelectionViaDuplicate(bounds) {
     const source = app.activeDocument;
     const folder = await fs.getTemporaryFolder();
     const file = await folder.createFile(`ps-node-selection-${Date.now()}.png`, { overwrite: true });
-    await core.executeAsModal(
-        async () => {
-            const copy = await source.duplicate();
-            try {
-                if (copy.mode !== constants.DocumentMode.RGB) {
-                    try {
-                        await copy.changeMode(constants.ChangeMode.RGB);
-                    } catch (error) {
-                        log(`转 RGB 失败（继续）：${messageOf(error)}`);
-                    }
-                }
-                try {
-                    copy.bitsPerChannel = constants.BitsPerChannelType.EIGHT;
-                } catch (error) {
-                    log(`转 8 位失败（继续）：${messageOf(error)}`);
-                }
-                await copy.flatten();
-                await copy.crop({ top: bounds.top, left: bounds.left, bottom: bounds.bottom, right: bounds.right });
-                await copy.saveAs.png(file, { compression: 6 }, true);
-            } finally {
-                copy.closeWithoutSaving();
-            }
-        },
-        { commandName: "PS 节点：导出选区参考" },
-    );
+    const size = await savePngKeepingAlpha(source, file, { crop: { top: bounds.top, left: bounds.left, bottom: bounds.bottom, right: bounds.right } });
     return {
         image: "data:image/png;base64," + (await readFileBase64(file)),
-        width: bounds.right - bounds.left,
-        height: bounds.bottom - bounds.top,
+        width: size.width,
+        height: size.height,
     };
 }
 
@@ -621,6 +686,26 @@ async function request(path, init) {
     return fetch(`${relay.url}${path}`, Object.assign({ cache: "no-store" }, options, { headers }));
 }
 
+/** 中继端口：桌面版从 23310 起试绑 10 个，网页版由 agent 起在 23310，扫这一段就够。 */
+const RELAY_PORTS = Array.from({ length: 10 }, (_, index) => 23310 + index);
+
+/** 单个地址探活：/api/health 不校验 token，能回 200 就算在线中继。 */
+function probeRelay(origin) {
+    const timeout = new Promise((resolve) => setTimeout(() => resolve(false), 800));
+    const attempt = fetch(`${origin}/api/health`, { cache: "no-store" })
+        .then((response) => response.ok)
+        .catch(() => false);
+    return Promise.race([attempt, timeout]);
+}
+
+/** 找当前在线的中继：已填地址优先，其次按端口顺序扫（网页版、桌面版都落在这一段）。 */
+async function discoverRelay() {
+    const current = String(relay.url || "").replace(/\/+$/, "");
+    const candidates = [current, ...RELAY_PORTS.map((port) => `http://localhost:${port}`)].filter((value, index, list) => value && list.indexOf(value) === index);
+    const alive = await Promise.all(candidates.map((origin) => probeRelay(origin)));
+    return candidates.find((_, index) => alive[index]) || "";
+}
+
 async function connect() {
     saveRelayInputs();
     try {
@@ -629,6 +714,7 @@ async function connect() {
         const data = await response.json();
         const psConnected = Boolean(data.photoshop && data.photoshop.connected);
         setStatus("ok", psConnected ? "已连接 · 中继在线" : "已连接");
+        autoDiscovered = false;
         log(`连接成功：${relay.url}`);
         console.log("[ps-node] connected: " + relay.url);
         refreshDocumentInfo();
@@ -640,6 +726,22 @@ async function connect() {
         setStatus("error", "连接失败");
         log(`连接失败：${messageOf(error)}`);
         console.log("[ps-node] connect failed: " + messageOf(error));
+        // 地址不对时先自动找一次在线中继（只找一次，别让 3 秒重试每次都扫端口）
+        if (!autoDiscovered) {
+            autoDiscovered = true;
+            const origin = await discoverRelay();
+            if (origin && origin !== relay.url) {
+                relay.url = origin;
+                writeJsonStorage(RELAY_STORAGE_KEY, { url: relay.url, token: relay.token });
+                const urlInput = el("setting-url");
+                if (urlInput) urlInput.value = origin;
+                log(`自动切到在线中继：${origin}`);
+                setTimeout(() => {
+                    if (!polling) void connect();
+                }, 200);
+                return;
+            }
+        }
         // 中继可能比 PS 晚启动，失败时自动重试
         setTimeout(() => {
             if (!polling) void connect();
@@ -715,7 +817,7 @@ async function handle(command, payload) {
             // 有选区时只取选区内容，没有选区才取整幅拼合图
             const bounds = await resolveSelectionBounds();
             if (bounds) {
-                const cropped = await exportSelectionReference(bounds);
+                const cropped = await exportSelectionReference(bounds, true);
                 return {
                     ok: true,
                     data: {
@@ -727,7 +829,7 @@ async function handle(command, payload) {
                     },
                 };
             }
-            return { ok: true, data: await exportMergedImage(payload || {}) };
+            return { ok: true, data: await exportMergedImage(payload || {}, true) };
         }
         if (command === "track") return { ok: true, data: applyTrackPayload(payload) };
         if (command === "preview") {
@@ -857,7 +959,7 @@ async function showReferencePreview() {
             return;
         }
         const bounds = await resolveSelectionBounds();
-        const shot = bounds ? await exportSelectionReference(bounds) : await exportMergedImage({ maxEdge: uxSettings.previewSize || 512 });
+        const shot = bounds ? await exportSelectionReference(bounds) : await exportMergedImage({ maxEdge: previewMaxEdge() });
         image.src = shot.image;
         image.hidden = false;
         if (result) result.hidden = true;
@@ -1079,7 +1181,7 @@ async function sendCurrentToCanvas() {
     setGenState("正在发送到画布…");
     try {
         const bounds = await resolveSelectionBounds();
-        const shot = bounds ? await exportSelectionReference(bounds) : await exportMergedImage({ maxEdge: uxSettings.syncSize || 2048 });
+        const shot = bounds ? await exportSelectionReference(bounds, true) : await exportMergedImage({ maxEdge: uxSettings.syncSize || 2048 }, true);
         const data = await requestCanvas("sync", { image: shot.image, nodeId: lastTracked.nodeId }, 60000);
         if (data && data.synced) {
             setGenState(`已发送到画布：${lastTracked.title || "卡片"}`);
@@ -1327,12 +1429,13 @@ function bootSettings() {
         const applySize = (value) => {
             buttons.forEach((button) => button.setAttribute("aria-pressed", Number(button.dataset.value) === value ? "true" : "false"));
         };
-        applySize(Number(uxSettings.previewSize) || 512);
+        applySize(previewMaxEdge());
         buttons.forEach((button) =>
             button.addEventListener("click", () => {
-                const value = Number(button.dataset.value) || 512;
+                const value = Number(button.dataset.value) === 0 ? 0 : Number(button.dataset.value) || 512;
                 saveUxSettings({ previewSize: value });
                 applySize(value);
+                void refreshShot();
             }),
         );
     }
@@ -1343,6 +1446,33 @@ function bootSettings() {
         clearLog.addEventListener("click", () => {
             writeJsonStorage(LOG_STORAGE_KEY, []);
             refreshSettingsLog();
+        });
+
+    const autoButton = el("setting-auto");
+    if (autoButton)
+        autoButton.addEventListener("click", async () => {
+            const label = autoButton.textContent;
+            autoButton.disabled = true;
+            autoButton.textContent = "查找中…";
+            try {
+                const origin = await discoverRelay();
+                if (!origin) {
+                    const dot = el("settings-dot");
+                    const status = el("settings-status");
+                    if (dot) dot.className = "dot error";
+                    if (status) status.textContent = "没找到中继";
+                    log("自动获取失败：23310–23319 都没有在线中继，先打开画布");
+                    return;
+                }
+                if (urlInput) urlInput.value = origin;
+                saveRelayInputs();
+                log(`自动获取中继：${origin}`);
+                await connect();
+                void checkRelayHealth();
+            } finally {
+                autoButton.disabled = false;
+                autoButton.textContent = label || "自动获取中继";
+            }
         });
 
     const testButton = el("setting-test");

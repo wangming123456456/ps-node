@@ -561,14 +561,18 @@
                 color: var(--label);
             }
 
-            .picker-menu {
-                position: absolute;
+            /* 列表跟着内容排版、不做浮层：UXP 的 input 是原生控件，永远盖在浮层上面，
+               浮层压到连接卡片的地址/token 输入框就会被挡掉 */
+            .picker-list {
+                margin-top: 6px;
                 padding: 4px;
+                max-height: 320px;
+                overflow-y: auto;
                 border-radius: 10px;
-                background: #2f2f2f;
+                background: var(--btn);
             }
 
-            .picker-menu__item {
+            .picker-list__item {
                 height: 32px;
                 display: flex;
                 align-items: center;
@@ -582,11 +586,11 @@
                 cursor: pointer;
             }
 
-            .picker-menu__item:hover {
+            .picker-list__item:hover {
                 background: var(--hover);
             }
 
-            .picker-menu__item--on {
+            .picker-list__item--on {
                 background: var(--text);
                 color: var(--window);
                 font-weight: 600;
@@ -795,6 +799,7 @@
                 <div class="settings__head-row m12"><div class="settings__title">连接</div><span class="settings__meta">中继</span></div>
                 <div class="field-shell m12"><input id="setting-url" class="input" type="text" placeholder="http://localhost:23310" /></div>
                 <div class="field-shell m12"><input id="setting-token" class="input" type="text" placeholder="token（中继要求时填写，可留空）" /></div>
+                <div class="row m12"><button id="setting-auto" type="button" class="btn btn--grow">自动获取中继</button></div>
                 <div class="row m0"><button id="setting-test" type="button" class="btn btn--grow">测试连接</button><button id="setting-apply" type="button" class="btn btn--grow">应用并重连</button></div>
             </div>
 
@@ -810,7 +815,7 @@
             <div class="settings__group m12">
                 <div class="settings__head-row m12"><div class="settings__title">预览</div><span class="settings__meta">输出</span></div>
                 <div class="field m12"><span class="field__label">预览最长边</span>
-                    <div class="seg" id="setting-preview-size"><button type="button" data-value="512">512</button><button type="button" data-value="1024">1024</button><button type="button" data-value="2048">2048</button></div>
+                    <div class="seg" id="setting-preview-size"><button type="button" data-value="512">512</button><button type="button" data-value="1024">1024</button><button type="button" data-value="2048">2048</button><button type="button" data-value="0">原图</button></div>
                 </div>
                 <div class="check m0"><input id="setting-auto-refresh" type="checkbox" checked /><span>自动刷新预览</span></div>
             </div>
@@ -822,7 +827,7 @@
             </div>
 
             <div class="settings__group m0">
-                <div class="settings__head-row m12"><div class="settings__title">关于</div><span class="settings__meta">v0.1.24</span></div>
+                <div class="settings__head-row m12"><div class="settings__title">关于</div><span class="settings__meta">v0.1.31</span></div>
                 <div class="muted m0" id="settings-about">PS 节点 · 中继 / 画布双向通道</div>
             </div>
         </div>
