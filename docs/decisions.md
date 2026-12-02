@@ -150,7 +150,7 @@ v0.3 落地后，**画布侧的 PS 插件退休**。它现在干的活全部由�
 |---|---|---|
 | `docs` | `{}` | `{ docs: [{ name, width, height, layers }] }` |
 | `selection` | `{}` | `{ bounds: { left, top, right, bottom } \| null, doc }` |
-| `push` | `{ image, mode: "newDoc" \| "layer", doc, layerName }` | `{ doc, layer?, width?, height? }` |
+| `push` | `{ image, mode: "newDoc" \| "layer", doc }` | `{ doc, layer?, width?, height? }` |
 | `pull` | `{ doc?, maxEdge? }` | `{ image, doc, width?, height? }` |
 
 ### 反向请求（PS → 画布）
@@ -165,7 +165,7 @@ v0.3 落地后，**画布侧的 PS 插件退休**。它现在干的活全部由�
 - 参考图与选区：`reference` 是 base64 图；`selection` 存在时 PS 侧会把参考图裁成选区范围，结果按选区框缩放贴回。
 
 - 图片单张上限 8 MB（base64），超出返回错误；`maxEdge` 默认 2048。
-- `push` 的 `layer` 模式只新增图层，不替换、不删除任何既有图层。
+- `push` 的 `layer` 模式只新增图层，不替换、不删除任何既有图层；新图层统一命名为「图层 N」，N 取当前文档内已有同名序号的最大值 + 1，不再使用调用方传入的图层名。
 
 ## 宿主侧（aigc-studio）
 

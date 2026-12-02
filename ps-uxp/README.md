@@ -6,7 +6,7 @@ Photoshop 侧的 UXP 面板：连接宿主内置中继，接收画布发来的�
 
 - `docs`：列出打开的文档、尺寸、图层名。
 - `push`（`newDoc`）：base64 PNG → 临时文件 → `batchPlay open` → 新文档。
-- `push`（`layer`）：`batchPlay placeEvent`（session token）→ 新智能对象图层 → 改名为指定图层名；不改动既有图层。
+- `push`（`layer`）：`batchPlay placeEvent`（session token）→ 新智能对象图层 → 自动命名为「图层 N」；不改动既有图层。
 - `pull`：不需要裁切/缩图时直接给原文档 `saveAs.png(..., asCopy=true)`；要裁切/缩图才复制文档（CMYK→RGB、16→8 位、缩放）再导出，最后 `closeWithoutSaving`；**原文档不被弄脏**。
 - 错误路径：文档不存在时返回中文错误，PS 不弹错误框。
 

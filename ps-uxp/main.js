@@ -300,8 +300,37 @@ function findDocument(name) {
     throw new Error(`文档不存在：${name}`);
 }
 
+/** 递归收集图层名：组的子图层也要算，PS 默认的「图层 N」可能被包在组里。 */
+function collectLayerNames(layers, names) {
+    for (let i = 0; i < layers.length; i += 1) {
+        const layer = layers[i];
+        names.push(layer.name || "");
+        try {
+            if (layer.layers && layer.layers.length) collectLayerNames(layer.layers, names);
+        } catch (error) {
+            // 普通图层没有子图层
+        }
+    }
+}
+
+/** 新图层统一命名「图层 N」：N 取文档内已有同名序号的最大值 + 1。 */
+function nextLayerName(doc) {
+    const names = [];
+    try {
+        collectLayerNames(doc.layers, names);
+    } catch (error) {
+        log(`读取图层列表失败，序号从 1 开始：${messageOf(error)}`);
+    }
+    let max = 0;
+    names.forEach((name) => {
+        const match = /^图层\s*(\d+)/.exec(name);
+        if (match) max = Math.max(max, Number(match[1]));
+    });
+    return `图层 ${max + 1}`;
+}
+
 /** 把图片贴成当前文档的新图层（智能对象），只新增，不改动既有图层。 */
-async function placeImageAsLayer(image, documentName, layerName) {
+async function placeImageAsLayer(image, documentName) {
     const target = documentName ? findDocument(documentName) : app.activeDocument;
     const file = await writeTemporaryPng(image, "ps-node-push");
     const token = fs.createSessionToken(file);
@@ -311,16 +340,16 @@ async function placeImageAsLayer(image, documentName, layerName) {
             if (target && target.name !== (app.activeDocument && app.activeDocument.name)) {
                 await action.batchPlay([{ _obj: "select", _target: [{ _ref: "document", _name: target.name }] }], {});
             }
+            const layerName = nextLayerName(app.activeDocument);
             await action.batchPlay([{ _obj: "placeEvent", null: { _path: token, _kind: "local" }, _options: { dialogOptions: "dontDisplay" } }], {});
-            const doc = app.activeDocument;
-            const placed = doc && doc.activeLayers && doc.activeLayers.length ? doc.activeLayers[0] : null;
-            if (layerName && placed) placed.name = layerName;
+            const placed = app.activeDocument && app.activeDocument.activeLayers && app.activeDocument.activeLayers.length ? app.activeDocument.activeLayers[0] : null;
+            if (placed) placed.name = layerName;
         },
         { commandName: "PS 节点：贴入图片" },
     );
 
     const doc = app.activeDocument;
-    const layer = doc.layers && doc.layers.length ? doc.layers[0].name : layerName || "";
+    const layer = doc.layers && doc.layers.length ? doc.layers[0].name : "";
     return { doc: doc.name, layer, width: doc.width, height: doc.height };
 }
 
@@ -625,16 +654,17 @@ async function exportSelectionViaDuplicate(bounds) {
 }
 
 /** 把生成图缩放/位移到选区框内，贴成新图层。 */
-async function placeImageInSelection(image, bounds, layerName) {
+async function placeImageInSelection(image, bounds) {
     const file = await writeTemporaryPng(image, "ps-node-selection-result");
     const token = fs.createSessionToken(file);
+    let layerName = "";
     await core.executeAsModal(
         async () => {
+            layerName = nextLayerName(app.activeDocument);
             await action.batchPlay([{ _obj: "placeEvent", null: { _path: token, _kind: "local" }, _options: { dialogOptions: "dontDisplay" } }], {});
-            const doc = app.activeDocument;
-            const layer = doc && doc.activeLayers && doc.activeLayers.length ? doc.activeLayers[0] : null;
+            const layer = app.activeDocument && app.activeDocument.activeLayers && app.activeDocument.activeLayers.length ? app.activeDocument.activeLayers[0] : null;
             if (!layer) throw new Error("放置图层失败");
-            if (layerName) layer.name = layerName;
+            layer.name = layerName;
             const current = layer.bounds;
             const currentWidth = Math.max(1, current.right - current.left);
             const currentHeight = Math.max(1, current.bottom - current.top);
@@ -801,9 +831,9 @@ async function handle(command, payload) {
             if (!app.documents.length) return { ok: false, error: "PS 里没有打开的文档" };
             // 从画布取回选区后，推送默认贴回原来的选区位置
             if (payload.selection && payload.selection.left !== undefined) {
-                return { ok: true, data: await placeImageInSelection(image, payload.selection, payload.layerName) };
+                return { ok: true, data: await placeImageInSelection(image, payload.selection) };
             }
-            return { ok: true, data: await placeImageAsLayer(image, payload.doc, payload.layerName) };
+            return { ok: true, data: await placeImageAsLayer(image, payload.doc) };
         }
         if (command === "pull") {
             // 有选区时只取选区内容，没有选区才取整幅拼合图
@@ -1195,13 +1225,12 @@ async function applyRender() {
     setGenState("正在添加到图层…");
     log("开始把结果落成 PS 图层…");
     try {
-        const time = new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
         if (lastRenderSelection) {
-            const data = await placeImageInSelection(lastRender, lastRenderSelection, `AI 选区 ${time}`);
+            const data = await placeImageInSelection(lastRender, lastRenderSelection);
             setGenState(`已贴回选区：${data.layer}`);
             log(`已贴回选区：${data.layer}`);
         } else {
-            const data = await placeImageAsLayer(lastRender, currentDocName(), `AI 生成 ${time}`);
+            const data = await placeImageAsLayer(lastRender, currentDocName());
             setGenState(`已添加到图层：${data.layer}`);
             log(`已添加到图层：${data.layer}`);
         }
