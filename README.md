@@ -65,6 +65,8 @@ npm run dev          # 浏览器开发态，默认 http://localhost:3000
 
 UXP 第三方插件没有签名安装包，走「开发者模式 + 手动放目录」：
 
+> 不想敲命令：直接右键仓库根目录的 `一键安装.cmd` →「以管理员身份运行」；它调用同一个 `scripts/install-uxp.ps1`。
+
 1. 打开 UXP 开发者模式，创建/确认这个文件：
 
    `C:\Program Files\Common Files\Adobe\UXP\Developer\settings.json`

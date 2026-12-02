@@ -61,7 +61,7 @@ if (Test-Path $infoFile -PathType Leaf) {
 }
 
 # 4) Summary
-$manifest = Get-Content (Join-Path $dest "manifest.json") -Raw | ConvertFrom-Json
+$manifest = Get-Content (Join-Path $dest "manifest.json") -Raw -Encoding UTF8 | ConvertFrom-Json
 Write-Host ""
 Write-Host "Plugin id:      $($manifest.id)"
 Write-Host "Plugin name:    $($manifest.name)"
@@ -69,5 +69,5 @@ Write-Host "Plugin version: $($manifest.version)"
 Write-Host ""
 Write-Host "Next steps:"
 Write-Host "  1. Restart Photoshop."
-Write-Host "  2. Menu: Plugins (增效工具) -> PS node panel, open it once (the script only starts when the panel opens)."
-Write-Host "  3. Start the relay/host first: node electron/ps-relay.cjs --port 23310 (or run the canvas host)."
+Write-Host "  2. Menu: Plugins -> PS node panel, open it once (the script only starts when the panel opens)."
+Write-Host "  3. Open the canvas app once; it starts the local relay automatically."
